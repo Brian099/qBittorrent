@@ -1,0 +1,16 @@
+#!/bin/bash
+# Apply a port change submitted through wizard/config. The new value is
+# persisted first, then a running instance is restarted so qBittorrent rebinds
+# the loopback WebUI and the Go gateway targets the same port.
+set -u
+DIR="$(cd "$(dirname "$0")" 2>/dev/null && pwd)"
+if [ -z "$DIR" ] || [ ! -x "$DIR/main" ]; then
+    exit 0
+fi
+if [ -n "${wizard_qb_webui_port:-}" ] || [ -n "${wizard_qb_peer_port:-}" ]; then
+    "$DIR/main" save-port || exit $?
+fi
+if "$DIR/main" status >/dev/null 2>&1; then
+    "$DIR/main" restart || exit $?
+fi
+exit 0

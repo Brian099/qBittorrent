@@ -1,0 +1,4 @@
+#!/bin/bash
+# No privileged preparation is needed. All runtime directories are created by
+# cmd/main as the package user.
+exit 0

@@ -1,0 +1,21 @@
+appname               = qbittorrent-admin
+version               = 1.0.4
+display_name          = qBittorrent 下载
+desc                  = 基于官方 qBittorrent 5.3.1 的飞牛原生下载管理面板。复用管理界面，通过飞牛统一网关 iframe 访问并使用飞牛管理员账号鉴权；支持飞牛目录选择器授权目录并设为下载保存位置。qBittorrent 仅在本机回环地址提供内部 API，不设置自定义账号密码。
+source                = thirdparty
+platform              = x86
+
+maintainer            = Brian
+maintainer_url        = https://github.com/Brian099/qBittorrent
+distributor           = Brian
+distributor_url       = https://github.com/Brian099/qBittorrent
+upstream_version      = 5.3.1
+
+ctl_stop              = true
+micro_app             = true
+service_port          = ${wizard_qb_webui_port},${wizard_qb_peer_port}
+checkport             = true
+desktop_uidir         = ui
+desktop_applaunchname = qbittorrent-admin.Application
+os_min_version        = 1.2.1200
+changelog             = 1.0.4 应用图标替换为新的 qBittorrent 图标（包图标、桌面/应用中心入口图标、浏览器 favicon 与启动标志统一）。1.0.3 P2P 对等端口 51416 同样纳入安装/配置向导（wizard_qb_peer_port，1024–65535），manifest service_port 同时声明 WebUI 与 P2P 两个端口并由 checkport 启动前检查占用；安装后可修改并重启生效，qBittorrent Session\Port 同步持久化。1.0.2 qBittorrent 内部 WebUI 端口不再硬编码：安装向导可修改端口（默认 19090，1024–65535），manifest 通过 service_port 声明并启用 checkport，由 fnOS 在启动前检查已占用端口并阻止冲突；安装后可在应用设置中修改端口并自动重启生效。1.0.1 修复在飞牛宿主内取消目录选择器时误报失败提示；改进通过 HTTP 种子地址异步添加任务后的名称与哈希回填。1.0.0 首个版本：复用 fnOS 管理界面，以官方 qbittorrent-nox 5.3.1 为下载引擎；通过飞牛统一网关 iframe 访问，使用飞牛管理员账号登录，qBittorrent WebUI 仅监听回环地址且不设置自定义账号密码；通过飞牛目录选择器授权目录并设为下载保存位置，支持添加磁力/URL/.torrent 任务、开始/暂停/移除任务并删除文件、常规与备用限速。

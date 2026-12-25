@@ -1,0 +1,376 @@
+#!/bin/bash
+# Lifecycle script for qbittorrent-admin. Manages the unmodified official
+# qbittorrent-nox engine (with its bundled runtime) and the Go gateway server,
+# both as the package user.
+
+set -u
+
+APP_DIR="${TRIM_APPDEST:-}"
+DATA_DIR="${TRIM_PKGVAR:-}"
+TMP_DIR="${TRIM_PKGTMP:-}"
+if [ -z "$APP_DIR" ] || [ -z "$DATA_DIR" ]; then
+    echo "missing TRIM_APPDEST or TRIM_PKGVAR" >&2
+    exit 1
+fi
+[ -n "$TMP_DIR" ] || TMP_DIR="$DATA_DIR/tmp"
+
+PREFIX="/app/qbittorrent-admin"
+APP_NAME="qbittorrent-admin"
+APP_VERSION="${TRIM_APPVER:-1.0.0}"
+QB_RUNTIME="$APP_DIR/bin/runtime"
+QB_LOADER="$QB_RUNTIME/lib/ld-musl-x86_64.so.1"
+QB_BIN="$APP_DIR/bin/qbittorrent-nox"
+SERVER="$APP_DIR/server/qbittorrent-admin-server"
+DOMAIN_SOCKET="$APP_DIR/app.sock"
+DEFAULT_WEBUI_PORT="19090"
+DEFAULT_PEER_PORT="51416"
+WEBUI_PORT=""
+PEER_PORT=""
+WEBUI_TARGET=""
+WEBUI_SOURCE=""
+PEER_SOURCE=""
+
+# qBittorrent owns everything below this profile directory: its INI config,
+# resume data, torrent metadata and internal log. It lives in app data so
+# package upgrades replace only program files.
+QB_PROFILE="$DATA_DIR/qb"
+QB_CONFIG_DIR="$QB_PROFILE/qBittorrent/config"
+QB_INTERNAL_LOG_DIR="$QB_PROFILE/qBittorrent/data/logs"
+QB_HOME="$DATA_DIR/qb-home"
+DOWNLOADS="$DATA_DIR/downloads"
+LOG_DIR="$DATA_DIR/logs"
+LOG="$LOG_DIR/app.log"
+QB_CONSOLE_LOG="$LOG_DIR/qbittorrent-nox.log"
+QB_INTERNAL_LOG="$QB_INTERNAL_LOG_DIR/qbittorrent.log"
+QB_PID_FILE="$TMP_DIR/qbittorrent-nox.pid"
+SERVER_PID_FILE="$TMP_DIR/server.pid"
+WEBUI_PORT_FILE="$DATA_DIR/webui_port"
+PEER_PORT_FILE="$DATA_DIR/peer_port"
+
+log() {
+    printf '%s %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$*" >> "$LOG" 2>/dev/null || true
+}
+
+fail_user() {
+    local message="$1"
+    log "ERROR: $message"
+    if [ -n "${TRIM_TEMP_LOGFILE:-}" ]; then
+        printf '%s\n' "$message" > "$TRIM_TEMP_LOGFILE" 2>/dev/null || true
+    fi
+    exit 1
+}
+
+read_pid() {
+    local file="$1"
+    [ -f "$file" ] || return 1
+    local value
+    value="$(tr -dc '0-9' < "$file" 2>/dev/null)"
+    [ -n "$value" ] || return 1
+    printf '%s' "$value"
+}
+
+pid_alive() {
+    local file="$1"
+    local pid
+    pid="$(read_pid "$file")" || return 1
+    kill -0 "$pid" 2>/dev/null || return 1
+    return 0
+}
+
+status_app() {
+    pid_alive "$QB_PID_FILE" && pid_alive "$SERVER_PID_FILE" && [ -S "$DOMAIN_SOCKET" ]
+}
+
+rotate_log() {
+    local file="$1"
+    [ -f "$file" ] || return 0
+    local size
+    size="$(wc -c < "$file" 2>/dev/null | tr -d ' ')"
+    if [ -n "$size" ] && [ "$size" -gt 5242880 ]; then
+        mv -f "$file" "$file.1" 2>/dev/null || true
+    fi
+}
+
+valid_port() {
+    local value="$1"
+    case "$value" in
+        ''|0*|*[!0-9]*) return 1 ;;
+    esac
+    [ "${#value}" -le 5 ] || return 1
+    [ "$value" -ge 1024 ] && [ "$value" -le 65535 ]
+}
+
+# Both listening ports are chosen by the fnOS install wizard:
+# wizard_qb_webui_port (loopback WebUI API) and wizard_qb_peer_port (P2P).
+# fnOS keeps those values and substitutes both into manifest.service_port, so
+# checkport=true refuses to start on a collision. Saved app-data copies keep
+# manually started instances on the same ports; QB_ADMIN_* variables are only
+# developer overrides for local lifecycle tests.
+resolve_webui_port() {
+    if [ -n "${wizard_qb_webui_port:-}" ]; then
+        WEBUI_PORT="${wizard_qb_webui_port}"
+        WEBUI_SOURCE="wizard"
+    elif [ -n "${QB_ADMIN_WEBUI_PORT:-}" ]; then
+        WEBUI_PORT="${QB_ADMIN_WEBUI_PORT}"
+        WEBUI_SOURCE="environment"
+    elif [ -s "$WEBUI_PORT_FILE" ]; then
+        WEBUI_PORT="$(tr -d '[:space:]' < "$WEBUI_PORT_FILE")"
+        WEBUI_SOURCE="saved"
+    else
+        WEBUI_PORT="$DEFAULT_WEBUI_PORT"
+        WEBUI_SOURCE="default"
+    fi
+    if ! valid_port "$WEBUI_PORT"; then
+        fail_user "qBittorrent 内部 WebUI 端口配置无效，请在应用设置中填写 1024–65535 之间的整数。"
+    fi
+}
+
+resolve_peer_port() {
+    if [ -n "${wizard_qb_peer_port:-}" ]; then
+        PEER_PORT="${wizard_qb_peer_port}"
+        PEER_SOURCE="wizard"
+    elif [ -n "${QB_ADMIN_PEER_PORT:-}" ]; then
+        PEER_PORT="${QB_ADMIN_PEER_PORT}"
+        PEER_SOURCE="environment"
+    elif [ -s "$PEER_PORT_FILE" ]; then
+        PEER_PORT="$(tr -d '[:space:]' < "$PEER_PORT_FILE")"
+        PEER_SOURCE="saved"
+    else
+        PEER_PORT="$DEFAULT_PEER_PORT"
+        PEER_SOURCE="default"
+    fi
+    if ! valid_port "$PEER_PORT"; then
+        fail_user "qBittorrent P2P 对等端口配置无效，请在应用设置中填写 1024–65535 之间的整数。"
+    fi
+}
+
+resolve_ports() {
+    resolve_webui_port
+    resolve_peer_port
+    if [ "$WEBUI_PORT" = "$PEER_PORT" ]; then
+        fail_user "qBittorrent 内部 WebUI 端口与 P2P 对等端口不能相同（当前均为 ${WEBUI_PORT}），请在应用设置中修改端口。"
+    fi
+    WEBUI_TARGET="127.0.0.1:${WEBUI_PORT}"
+}
+
+persist_port() {
+    local file="$1"
+    local value="$2"
+    local tmp="${file}.tmp.$$"
+    (umask 077; printf '%s\n' "$value" > "$tmp") || { rm -f "$tmp"; return 1; }
+    chmod 600 "$tmp" 2>/dev/null || true
+    mv -f "$tmp" "$file" || { rm -f "$tmp"; return 1; }
+}
+
+persist_ports() {
+    persist_port "$WEBUI_PORT_FILE" "$WEBUI_PORT" && persist_port "$PEER_PORT_FILE" "$PEER_PORT"
+}
+
+stop_one() {
+    local pidfile="$1"
+    local marker="$2"
+    local name="$3"
+    local pid
+    pid="$(read_pid "$pidfile")" || { rm -f "$pidfile"; return 0; }
+    if ! kill -0 "$pid" 2>/dev/null; then
+        rm -f "$pidfile"
+        return 0
+    fi
+    # PID files live in our own app temp directory. Verify the process command
+    # line before signalling, so a recycled PID cannot be hit by mistake.
+    if [ -r "/proc/$pid/cmdline" ] && ! tr '\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null | grep -Fq "$marker"; then
+        log "$name: pid $pid no longer matches $marker; not killing"
+        rm -f "$pidfile"
+        return 0
+    fi
+    log "Stopping $name (pid $pid)"
+    kill -TERM "$pid" 2>/dev/null || true
+    local count=0
+    while kill -0 "$pid" 2>/dev/null && [ "$count" -lt 80 ]; do
+        sleep 0.25
+        count=$((count + 1))
+    done
+    if kill -0 "$pid" 2>/dev/null; then
+        log "$name did not stop in time; sending SIGKILL"
+        kill -KILL "$pid" 2>/dev/null || true
+    fi
+    rm -f "$pidfile"
+    return 0
+}
+
+stop_app() {
+    # Stop accepting gateway requests first, then let qBittorrent save state.
+    stop_one "$SERVER_PID_FILE" "qbittorrent-admin-server" "gateway server"
+    stop_one "$QB_PID_FILE" "qbittorrent-nox" "qbittorrent-nox"
+    rm -f "$DOMAIN_SOCKET"
+}
+
+wait_for_file_socket() {
+    local path="$1"
+    local pidfile="$2"
+    local attempts="${3:-60}"
+    local i=0
+    while [ "$i" -lt "$attempts" ]; do
+        if [ -S "$path" ]; then
+            return 0
+        fi
+        if ! pid_alive "$pidfile"; then
+            return 1
+        fi
+        sleep 0.25
+        i=$((i + 1))
+    done
+    [ -S "$path" ]
+}
+
+wait_for_qb_api() {
+    local port="$1"
+    local pidfile="$2"
+    local attempts="${3:-120}"
+    local i=0
+    while [ "$i" -lt "$attempts" ]; do
+        if curl -fsS --noproxy '*' --max-time 2 -o /dev/null "http://127.0.0.1:${port}/api/v2/app/version" 2>/dev/null; then
+            return 0
+        fi
+        if ! pid_alive "$pidfile"; then
+            return 1
+        fi
+        sleep 0.25
+        i=$((i + 1))
+    done
+    return 1
+}
+
+wait_for_health() {
+    local attempts="${1:-60}"
+    local i=0
+    while [ "$i" -lt "$attempts" ]; do
+        if curl -fsS --max-time 2 --unix-socket "$DOMAIN_SOCKET" "http://localhost${PREFIX}/healthz" >/dev/null 2>&1; then
+            return 0
+        fi
+        if ! pid_alive "$SERVER_PID_FILE"; then
+            return 1
+        fi
+        sleep 0.25
+        i=$((i + 1))
+    done
+    return 1
+}
+
+start_app() {
+    if status_app; then
+        return 0
+    fi
+
+    # A previous partial start can leave one half alive. Clean it up before
+    # re-launching so the engine and gateway always share one configuration.
+    stop_app
+    mkdir -p "$DATA_DIR" "$DOWNLOADS" "$LOG_DIR" "$TMP_DIR" "$QB_HOME" || fail_user "无法创建 qBittorrent 应用数据目录"
+    chmod 700 "$DOWNLOADS" "$QB_HOME" "$LOG_DIR" "$TMP_DIR" 2>/dev/null || true
+    resolve_ports
+    persist_ports || fail_user "无法保存 qBittorrent 端口设置，请检查应用数据目录权限。"
+    rotate_log "$LOG"
+    rotate_log "$QB_CONSOLE_LOG"
+    rotate_log "$QB_INTERNAL_LOG"
+
+    # fnpack preserves executable permissions, but repairing them here keeps
+    # local test installs working after a rebuild/copy on Windows or Linux.
+    chmod +x "$SERVER" "$QB_LOADER" "$QB_BIN" 2>/dev/null || true
+    chmod -R u+rX "$QB_RUNTIME" 2>/dev/null || true
+    if [ ! -x "$QB_LOADER" ] || [ ! -f "$QB_BIN" ]; then
+        fail_user "缺少 qBittorrent 主程序运行时，请重新安装应用。"
+    fi
+    if [ ! -x "$SERVER" ]; then
+        fail_user "缺少 qBittorrent 管理服务，请重新安装应用。"
+    fi
+
+    log "Starting $APP_NAME $APP_VERSION (official qbittorrent-nox, gateway iframe, internal API ${WEBUI_TARGET} [${WEBUI_SOURCE}], peer port ${PEER_PORT}/TCP+UDP [${PEER_SOURCE}])"
+
+    # Create/repair the qBittorrent profile before launch. The WebUI is bound
+    # to 127.0.0.1 and only loopback clients bypass qBittorrent's own login;
+    # users authenticate to the fnOS gateway, never to qBittorrent directly.
+    if ! "$SERVER" init-config \
+        --profile "$QB_PROFILE" \
+        --downloads "$DOWNLOADS" \
+        --webui-address 127.0.0.1 \
+        --webui-port "$WEBUI_PORT" \
+        --peer-port "$PEER_PORT" >> "$LOG" 2>&1; then
+        fail_user "无法初始化 qBittorrent 配置，请查看应用日志。"
+    fi
+
+    # The official qBittorrent binary is the Alpine/musl build published in the
+    # qbittorrentofficial image. Invoke it through the bundled musl loader with
+    # only the bundled Qt/OpenSSL/ICU data; no system-wide packages are changed.
+    export QT_PLUGIN_PATH="$QB_RUNTIME/qt6/plugins"
+    export ICU_DATA="$QB_RUNTIME/share/icu/78.1/"
+    export SSL_CERT_FILE="$QB_RUNTIME/share/ca-certificates.crt"
+    export SSL_CERT_DIR="/etc/ssl/certs"
+    export HOME="$QB_HOME"
+    export XDG_CONFIG_HOME="$QB_HOME/.config"
+    export XDG_DATA_HOME="$QB_HOME/.local/share"
+    export XDG_CACHE_HOME="$QB_HOME/.cache"
+
+    "$QB_LOADER" --library-path "$QB_RUNTIME/lib" "$QB_BIN" \
+        --profile="$QB_PROFILE" \
+        --confirm-legal-notice \
+        < /dev/null >> "$QB_CONSOLE_LOG" 2>&1 &
+    QB_PID=$!
+    echo "$QB_PID" > "$QB_PID_FILE"
+
+    if ! wait_for_qb_api "$WEBUI_PORT" "$QB_PID_FILE" 120; then
+        log "qbittorrent-nox did not become ready; recent console log follows:"
+        tail -n 30 "$QB_CONSOLE_LOG" >> "$LOG" 2>/dev/null || true
+        stop_app
+        fail_user "qBittorrent 主程序未能启动，请查看应用日志。"
+    fi
+    log "qbittorrent-nox is ready (pid $QB_PID, loopback WebUI port $WEBUI_PORT)"
+
+    QB_ADMIN_APP_VERSION="$APP_VERSION" \
+    QB_ADMIN_SOCKET="$DOMAIN_SOCKET" \
+    QB_ADMIN_WEBUI_TARGET="$WEBUI_TARGET" \
+    QB_ADMIN_DATA_DIR="$DATA_DIR" \
+    QB_ADMIN_MANAGED_DOWNLOAD_DIR="$DOWNLOADS" \
+    QB_ADMIN_PREFIX="$PREFIX" \
+    TRIM_APPNAME="$APP_NAME" \
+        "$SERVER" serve < /dev/null >> "$LOG" 2>&1 &
+    SERVER_PID=$!
+    echo "$SERVER_PID" > "$SERVER_PID_FILE"
+
+    if ! wait_for_health 60; then
+        log "gateway server health check failed"
+        stop_app
+        fail_user "qBittorrent 管理服务启动失败，请查看应用日志。"
+    fi
+    log "$APP_NAME started"
+}
+
+case "${1:-}" in
+    start)
+        start_app
+        ;;
+    save-port)
+        mkdir -p "$DATA_DIR" 2>/dev/null || true
+        resolve_ports
+        persist_ports || fail_user "无法保存 qBittorrent 端口设置，请检查应用数据目录权限。"
+        log "qBittorrent port preferences saved: webui=${WEBUI_PORT} (${WEBUI_SOURCE}), peer=${PEER_PORT} (${PEER_SOURCE})"
+        exit 0
+        ;;
+    stop)
+        log "Stopping $APP_NAME"
+        stop_app
+        ;;
+    status)
+        if status_app; then
+            exit 0
+        fi
+        exit 3
+        ;;
+    restart)
+        stop_app
+        start_app
+        ;;
+    *)
+        printf 'Unknown command: %s\n' "${1:-}" > "$TRIM_TEMP_LOGFILE" 2>/dev/null || true
+        exit 1
+        ;;
+esac

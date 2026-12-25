@@ -1,0 +1,16 @@
+{
+  "webseed": {
+    "name": "qbittorrent-admin-e2e.bin",
+    "size": 262144,
+    "sha256": "625d8ffe332e03f7cbd20d7afbd889cba48fe2009066bfccc3d30ad6a9c66313",
+    "infohash": "5f0e7b6c8a8a7d4e556aef76bfb63cd5fbce386a",
+    "torrentSha256": "c3235d6276a3d449dcea9324be74d5def43b06cca4c18713604593a1641e1f72"
+  },
+  "seeded": {
+    "name": "qbittorrent-admin-seeded-e2e.bin",
+    "size": 262144,
+    "sha256": "625d8ffe332e03f7cbd20d7afbd889cba48fe2009066bfccc3d30ad6a9c66313",
+    "infohash": "51a579686f96f88876e0c06577161fc756c0f2a2",
+    "torrentSha256": "5e7ec7d54912489a7b8101b17d2ad46180e1567e63f9a97ea25b541199783ec6"
+  }
+}

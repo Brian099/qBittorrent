@@ -1,0 +1,4 @@
+#!/bin/bash
+# User data is intentionally retained: a reinstall keeps torrents, settings,
+# resume data, and the gateway authorization choices.
+exit 0

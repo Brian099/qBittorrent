@@ -1,0 +1,17 @@
+{
+  ".url": {
+    "qbittorrent-admin.Application": {
+      "title": "qBittorrent 下载",
+      "icon": "images/icon_{0}.png",
+      "type": "iframe",
+      "protocol": "",
+      "gatewayPrefix": "/app/qbittorrent-admin",
+      "gatewaySocket": "app.sock",
+      "url": "/app/qbittorrent-admin/",
+      "allUsers": false,
+      "control": {
+        "accessPerm": "readonly"
+      }
+    }
+  }
+}

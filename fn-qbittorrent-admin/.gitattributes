@@ -1,0 +1,5 @@
+# Preserve binary fixtures and generated assets byte-for-byte.
+*.torrent binary
+*.bin binary
+*.png binary
+*.fpk binary

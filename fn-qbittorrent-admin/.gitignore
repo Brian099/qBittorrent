@@ -1,0 +1,4 @@
+# Local build outputs and bundled runtime. Publish installers as release assets.
+/app/bin/
+/app/server/
+/dist/

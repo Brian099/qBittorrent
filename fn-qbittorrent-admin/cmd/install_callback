@@ -1,0 +1,11 @@
+#!/bin/bash
+# Persist the internal WebUI port selected in wizard/install. fnOS also uses
+# the same wizard value for manifest.service_port and its pre-start port check.
+set -u
+DIR="$(cd "$(dirname "$0")" 2>/dev/null && pwd)"
+if [ -n "$DIR" ] && [ -x "$DIR/main" ]; then
+    if [ -n "${wizard_qb_webui_port:-}" ] || [ -n "${wizard_qb_peer_port:-}" ]; then
+        "$DIR/main" save-port || exit $?
+    fi
+fi
+exit 0

@@ -1,0 +1,7 @@
+#!/bin/bash
+# Stop both app processes before the installer removes the app files.
+DIR="$(cd "$(dirname "$0")" 2>/dev/null && pwd)"
+if [ -n "$DIR" ] && [ -x "$DIR/main" ]; then
+    "$DIR/main" stop
+fi
+exit 0
